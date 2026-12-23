@@ -8,7 +8,7 @@
 
     <title>FloraDesk - Inventory Management</title>
 
-    <link rel="stylesheet" href="./css/output.css">
+    <link rel="stylesheet" href="./assets/css/output.css">
 </head>
 
 <body class="min-h-screen bg-[#F6F8F3] text-[#263B2D]">
@@ -31,7 +31,7 @@
     </header>
 
     <main class="max-w-7xl mx-auto px-6 py-10 space-y-10">
-<p></p>
+
         <!-- INTRODUCTION -->
         <section>
 
