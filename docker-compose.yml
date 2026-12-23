@@ -1,5 +1,19 @@
-# FloraDesk · Sprint 4 · à mettre à la racine de votre dépôt
+
+# FloraDesk - Sprint 4
 services:
+  php:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: floradesk-php
+    ports:
+      - "8000:80"
+    volumes:
+      - ./:/var/www/html
+    depends_on:
+      db:
+        condition: service_healthy
+
   db:
     image: moyassineba/floradesk-mysql:1.0
     container_name: floradesk-db
