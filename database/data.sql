@@ -24,7 +24,8 @@ VALUES
 (12, 'Aloe Vera', 45.00, 35, 5, 4),
 (13, 'Echeveria', 35.00, 3, 5, 4),
 (14, 'Rose', 55.00, 22, 5, 5),
-(15, 'Hibiscus', 65.00, 14, 5, 5);
+(15, 'Hibiscus', 65.00, 14, 5, 5),
+(16, 'Rosemar', 30.00, 20, 5, 2);
 
 
 -- 3. Insert customers
