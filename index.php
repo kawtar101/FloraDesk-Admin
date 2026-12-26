@@ -1,417 +1,401 @@
+<?php
+session_start();
+
+require_once __DIR__ . '/config/config.php';
+require_once __DIR__ . '/src/categories.php';
+require_once __DIR__ . '/src/plants.php';
+
+function e($value): string
+{
+    return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
+}
+
+$categories = getAllCategories($pdo);
+$errors = [];
+$editId = null;
+
+$formData = [
+    'name' => '',
+    'selling_price' => '',
+    'stock_level' => '',
+    'alert_threshold' => '',
+    'category_id' => ''
+];
+
+// Handle form submissions
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $action = $_POST['action'] ?? '';
+
+    // DELETE
+    if ($action === 'delete') {
+        $id = filter_var($_POST['id'] ?? '', FILTER_VALIDATE_INT);
+
+        if ($id === false || $id <= 0) {
+            $_SESSION['flash'] = 'Invalid plant ID.';
+        } else {
+            try {
+                deletePlant($pdo, $id);
+                $_SESSION['flash'] = 'Plant deleted successfully.';
+            } catch (PDOException $e) {
+                $_SESSION['flash'] = 'Impossible to delete this plant: it may already have been ordered.';
+            }
+        }
+
+        header('Location: index.php');
+        exit;
+    }
+
+    // ADD OR UPDATE
+    if ($action === 'add' || $action === 'update') {
+        $formData = [
+            'name' => trim($_POST['name'] ?? ''),
+            'selling_price' => trim($_POST['selling_price'] ?? ''),
+            'stock_level' => trim($_POST['stock_level'] ?? ''),
+            'alert_threshold' => trim($_POST['alert_threshold'] ?? ''),
+            'category_id' => trim($_POST['category_id'] ?? '')
+        ];
+
+        $id = null;
+
+        if ($action === 'update') {
+            $id = filter_var($_POST['id'] ?? '', FILTER_VALIDATE_INT);
+
+            if ($id === false || $id <= 0 || !getPlantById($pdo, $id)) {
+                $errors[] = 'Invalid plant ID.';
+            } else {
+                $editId = $id;
+            }
+        }
+
+        if ($formData['name'] === '') {
+            $errors[] = 'Plant name is required.';
+        } elseif (strlen($formData['name']) > 50) {
+            $errors[] = 'Plant name must not exceed 50 characters.';
+        }
+
+        if (!is_numeric($formData['selling_price']) ||
+            (float) $formData['selling_price'] <= 0) {
+            $errors[] = 'Price must be a number greater than 0.';
+        }
+
+        $stock = filter_var($formData['stock_level'], FILTER_VALIDATE_INT);
+        if ($stock === false || $stock < 0) {
+            $errors[] = 'Stock must be a non-negative integer.';
+        }
+
+        $threshold = filter_var($formData['alert_threshold'], FILTER_VALIDATE_INT);
+        if ($threshold === false || $threshold < 0) {
+            $errors[] = 'Alert threshold must be a non-negative integer.';
+        }
+
+        $categoryId = filter_var($formData['category_id'], FILTER_VALIDATE_INT);
+        $validCategoryIds = array_column($categories, 'id');
+
+        if ($categoryId === false || !in_array($categoryId, $validCategoryIds)) {
+            $errors[] = 'Please choose a valid category.';
+        }
+
+        if (empty($errors)) {
+            try {
+                if ($action === 'add') {
+                    addPlant(
+                        $pdo,
+                        $formData['name'],
+                        (float) $formData['selling_price'],
+                        $stock,
+                        $threshold,
+                        $categoryId
+                    );
+
+                    $_SESSION['flash'] = 'Plant added successfully.';
+                } else {
+                    updatePlant(
+                        $pdo,
+                        $id,
+                        $formData['name'],
+                        (float) $formData['selling_price'],
+                        $stock,
+                        $threshold,
+                        $categoryId
+                    );
+
+                    $_SESSION['flash'] = 'Plant updated successfully.';
+                }
+
+                header('Location: index.php');
+                exit;
+            } catch (PDOException $e) {
+                $errors[] = 'Database error. Please check your information.';
+            }
+        }
+    }
+}
+
+// Load a plant when the edit link is clicked
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['edit'])) {
+    $editId = filter_var($_GET['edit'], FILTER_VALIDATE_INT);
+
+    if ($editId === false || $editId <= 0) {
+        $editId = null;
+        $errors[] = 'Invalid plant ID.';
+    } else {
+        $plantToEdit = getPlantById($pdo, $editId);
+
+        if (!$plantToEdit) {
+            $editId = null;
+            $errors[] = 'Plant not found.';
+        } else {
+            $formData = [
+                'name' => $plantToEdit['name'],
+                'selling_price' => $plantToEdit['selling_price'],
+                'stock_level' => $plantToEdit['stock_level'],
+                'alert_threshold' => $plantToEdit['alert_threshold'],
+                'category_id' => $plantToEdit['category_id']
+            ];
+        }
+    }
+}
+
+// Search and category filter
+$search = trim($_GET['search'] ?? '');
+$categoryFilter = $_GET['category'] ?? '';
+
+$categoryId = null;
+
+if ($categoryFilter !== '' && $categoryFilter !== 'all') {
+    $validatedCategory = filter_var($categoryFilter, FILTER_VALIDATE_INT);
+
+    if ($validatedCategory !== false &&
+        in_array($validatedCategory, array_column($categories, 'id'))) {
+        $categoryId = $validatedCategory;
+    }
+}
+
+$plants = getAllPlants($pdo, $categoryId, $search);
+
+$flash = $_SESSION['flash'] ?? '';
+unset($_SESSION['flash']);
+?>
+
 <!DOCTYPE html>
 <html lang="en">
-
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="FloraDesk - Plant nursery inventory management">
-
-    <title>FloraDesk - Inventory Management</title>
-
-    <link rel="stylesheet" href="./assets/css/output.css">
+    <title>FloraDesk Admin</title>
+   <script src="https://cdn.tailwindcss.com"></script>
 </head>
 
-<body class="min-h-screen bg-[#F6F8F3] text-[#263B2D]">
+<body class="min-h-screen bg-gray-50 text-gray-800">
 
-    <!-- HEADER -->
-    <header class="bg-white border-b border-[#E5EAE2]">
-        <div class="max-w-7xl mx-auto px-6 py-5 flex flex-col gap-4 sm:flex-row sm:justify-between sm:items-center">
+    <main class="mx-auto max-w-6xl p-6">
 
-            <a href="#" class="text-2xl font-bold text-[#315C3B]">
-                🌿 FloraDesk
+        <header class="mb-8 flex flex-wrap items-center justify-between gap-4">
+            <div>
+                <h1 class="text-3xl font-bold text-green-900">FloraDesk Admin</h1>
+                <p class="mt-1 text-gray-500">Plant inventory management</p>
+            </div>
+
+            <a href="index.php#plant-form"
+               class="rounded-lg bg-green-700 px-5 py-3 font-semibold text-white">
+                + Add plant
             </a>
+        </header>
 
-            <nav aria-label="Main navigation" class="flex gap-6 text-sm font-medium text-gray-600"> 
-                <a href="#dashboard" class="hover:text-[#315C3B] transition">Dashboard</a>
-                <a href="#weather" class="hover:text-[#315C3B] transition">Weather</a>
-                <a href="#inventory" class="hover:text-[#315C3B] transition">Inventory</a>
-            </nav>
+        <?php if ($flash): ?>
+            <div class="mb-5 rounded-lg bg-green-100 p-4 text-green-800">
+                <?= e($flash) ?>
+            </div>
+        <?php endif; ?>
 
-        </div>
-    </header>
+        <?php if ($errors): ?>
+            <div class="mb-5 rounded-lg bg-red-100 p-4 text-red-800">
+                <ul class="list-inside list-disc">
+                    <?php foreach ($errors as $error): ?>
+                        <li><?= e($error) ?></li>
+                    <?php endforeach; ?>
+                </ul>
+            </div>
+        <?php endif; ?>
 
-    <main class="max-w-7xl mx-auto px-6 py-10 space-y-10">
-
-        <!-- INTRODUCTION -->
-        <section>
-
-            <p class="text-sm uppercase tracking-widest font-semibold text-[#789477]">
-                Nursery management
-            </p>
-
-            <h1 class="text-3xl sm:text-4xl font-bold mt-2">
-                Inventory Dashboard
-            </h1>
-
-            <p class="text-gray-500 mt-2">
-                Manage your plants, monitor your stock and keep your nursery growing.
-            </p>
-        </section>
-
-        <!-- DASHBOARD -->
-        <section id="dashboard" aria-labelledby="dashboard-title" class="space-y-5">
-
-            <h2 id="dashboard-title" class="text-xl font-semibold">
-                Overview
+        <!-- ADD / EDIT FORM -->
+        <section id="plant-form" class="mb-10 rounded-xl border bg-white p-6 shadow-sm">
+            <h2 class="mb-5 text-xl font-bold">
+                <?= $editId ? 'Edit plant' : 'Add a new plant' ?>
             </h2>
 
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+            <form method="POST"
+                  action="<?= $editId ? 'index.php?edit=' . e($editId) : 'index.php' ?>"
+                  class="grid grid-cols-1 gap-4 sm:grid-cols-2">
 
-                <article class="bg-white border border-[#E5EAE2] rounded-2xl p-6 shadow-sm">
-                    <p class="text-sm text-gray-500">Plant References</p>
-                    <p id="total-plants" class="text-3xl font-bold text-[#315C3B] mt-3">0</p>
-                    <p class="text-xs text-gray-400 mt-2">Different plant varieties</p>
-                </article>
+                <input type="hidden" name="action"
+                       value="<?= $editId ? 'update' : 'add' ?>">
 
-                <article class="bg-white border border-[#E5EAE2] rounded-2xl p-6 shadow-sm">
-                    <p class="text-sm text-gray-500">Total Quantity</p>
-                    <p id="total-quantity" class="text-3xl font-bold text-[#315C3B] mt-3">0</p>
-                    <p class="text-xs text-gray-400 mt-2">Plants currently in stock</p>
-                </article>
+                <?php if ($editId): ?>
+                    <input type="hidden" name="id" value="<?= e($editId) ?>">
+                <?php endif; ?>
 
-                <article class="bg-white border border-[#E5EAE2] rounded-2xl p-6 shadow-sm">
-                    <p class="text-sm text-gray-500">Total Stock Value</p>
-                    <p id="total-value" class="text-3xl font-bold text-[#315C3B] mt-3">0 DH</p>
-                    <p class="text-xs text-gray-400 mt-2">Estimated inventory value</p>
-                </article>
+                <div>
+                    <label class="mb-1 block font-medium" for="name">Plant name</label>
+                    <input class="w-full rounded-lg border p-3"
+                           id="name" name="name" maxlength="50" required
+                           value="<?= e($formData['name']) ?>">
+                </div>
 
-            </div>
-        </section>
+                <div>
+                    <label class="mb-1 block font-medium" for="selling_price">Selling price (DH)</label>
+                    <input class="w-full rounded-lg border p-3"
+                           id="selling_price" name="selling_price"
+                           type="number" min="0.01" step="0.01" required
+                           value="<?= e($formData['selling_price']) ?>">
+                </div>
 
-        <!-- WEATHER -->
+                <div>
+                    <label class="mb-1 block font-medium" for="stock_level">Stock quantity</label>
+                    <input class="w-full rounded-lg border p-3"
+                           id="stock_level" name="stock_level"
+                           type="number" min="0" step="1" required
+                           value="<?= e($formData['stock_level']) ?>">
+                </div>
 
-        <section id="weather" class="rounded-2xl border border-[#E5EAE2] bg-white p-6 shadow-sm">
+                <div>
+                    <label class="mb-1 block font-medium" for="alert_threshold">Alert threshold</label>
+                    <input class="w-full rounded-lg border p-3"
+                           id="alert_threshold" name="alert_threshold"
+                           type="number" min="0" step="1" required
+                           value="<?= e($formData['alert_threshold']) ?>">
+                </div>
 
-            <!-- Section heading -->
-            <div class="mb-5">
-                <h2 class="text-xl font-bold text-[#263B2D]">
-                    Weather & Plant Care
-                </h2>
+                <div class="sm:col-span-2">
+                    <label class="mb-1 block font-medium" for="category_id">Category</label>
+                    <select class="w-full rounded-lg border bg-white p-3"
+                            id="category_id" name="category_id" required>
+                        <option value="">Choose a category</option>
 
-                <p class="mt-1 text-sm text-gray-500">
-                    Check the weather conditions to help care for your plants.
-                </p>
-            </div>
+                        <?php foreach ($categories as $category): ?>
+                            <option value="<?= e($category['id']) ?>"
+                                <?= (string) $formData['category_id'] === (string) $category['id'] ? 'selected' : '' ?>>
+                                <?= e($category['name']) ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
 
-            <!-- City search form -->
-            <form id="weather-form" class="flex flex-col gap-3 sm:flex-row">
+                <div class="flex flex-wrap gap-3 sm:col-span-2">
+                    <button type="submit"
+                            class="rounded-lg bg-green-700 px-5 py-3 font-semibold text-white">
+                        <?= $editId ? 'Save changes' : 'Add plant' ?>
+                    </button>
 
-                <input type="text" id="city-input" name="city" placeholder="Enter a city..." required
-                    class="min-w-0 flex-1 rounded-lg border border-[#DCE4D8] px-4 py-3 text-sm outline-none focus:border-[#6B8F5E] focus:ring-2 focus:ring-[#6B8F5E]/20">
-
-                <button  id= "search-btn" type="button"
-                    class="rounded-lg bg-[#557A46] px-6 py-3 text-sm font-semibold text-white transition hover:bg-[#426437]">
-                    Check Weather
-                </button>
-
+                    <?php if ($editId): ?>
+                        <a href="index.php"
+                           class="rounded-lg border px-5 py-3">
+                            Cancel
+                        </a>
+                    <?php endif; ?>
+                </div>
             </form>
-
-            <!-- Weather result -->
-            <div id="weather-result" class="mt-6 rounded-xl bg-[#F6F8F3] p-5" aria-live="polite">
-
-                <div class="space-y-4">
-
-                    <div class="flex items-center justify-between">
-                        <div>
-                            <p class="text-sm text-gray-500">Current weather</p>
-                            <h3 id = "weather-city"class="text-xl font-bold text-[#263B2D]">Casablanca</h3>
-                        </div>
-
-                        <span class="text-3xl">☀️</span>
-                    </div>
-
-                    <p id = "temp" class="text-4xl font-bold text-[#263B2D]">24°C</p>
-
-                    <div class="grid grid-cols-2 gap-4 sm:grid-cols-3">
-
-                        <div>
-                            <p class="text-xs text-gray-500">Wind</p>
-                            <p id = "wind" class="font-semibold">12 km/h</p>
-                        </div>
-
-                        <div>
-                            <p class="text-xs text-gray-500">Precipitation</p>
-                            <p id = "weather-rain" class="font-semibold">0 mm</p>
-                        </div>
-
-                        <div>
-                            <p class="text-xs text-gray-500">Care tip</p>
-                            <p class="text-sm font-semibold">Check soil moisture</p>
-                        </div>
-
-                    </div>
-
-                </div>
-
-                <p class="text-sm text-gray-500">
-                    Enter a city to see its weather information.
-                </p>
-            </div>
-
         </section>
 
-       
+        <!-- SEARCH AND FILTER -->
+        <section class="mb-6 rounded-xl border bg-white p-6 shadow-sm">
+            <h2 class="mb-4 text-xl font-bold">Search and filter plants</h2>
 
-        <!-- INVENTORY -->
-        <section id="inventory" aria-labelledby="inventory-title" class="space-y-6">
+            <form method="GET" action="index.php"
+                  class="grid grid-cols-1 gap-4 sm:grid-cols-3">
 
-            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <input type="text" name="search"
+                       placeholder="Search by plant name..."
+                       value="<?= e($search) ?>"
+                       class="rounded-lg border p-3">
 
-                <div>
-                    <p class="text-sm uppercase tracking-widest text-[#789477] font-semibold">
-                        Your collection
-                    </p>
+                <select name="category" class="rounded-lg border bg-white p-3">
+                    <option value="all">All categories</option>
 
-                    <h2 id="inventory-title" class="text-2xl font-bold mt-1">
-                        Plant Inventory
-                    </h2>
+                    <?php foreach ($categories as $category): ?>
+                        <option value="<?= e($category['id']) ?>"
+                            <?= (string) $categoryFilter === (string) $category['id'] ? 'selected' : '' ?>>
+                            <?= e($category['name']) ?>
+                        </option>
+                    <?php endforeach; ?>
+                </select>
+
+                <div class="flex gap-2">
+                    <button type="submit"
+                            class="rounded-lg bg-green-700 px-5 py-3 font-semibold text-white">
+                        Search
+                    </button>
+
+                    <a href="index.php"
+                       class="rounded-lg border px-5 py-3">
+                        Reset
+                    </a>
                 </div>
+            </form>
+        </section>
 
-                <button type="button" id="add-plant-btn"
-                    class="bg-[#315C3B] text-white font-semibold px-5 py-3 rounded-xl hover:bg-[#24482E] transition shadow-sm">
-                    + Add a plant
-                </button>
+        <!-- PLANT LIST -->
+        <section>
+            <h2 class="mb-4 text-xl font-bold">
+                Plant inventory (<?= count($plants) ?>)
+            </h2>
 
-            </div>
+            <?php if (empty($plants)): ?>
+                <p class="rounded-lg bg-white p-6 text-gray-500">
+                    No plants found.
+                </p>
+            <?php else: ?>
 
-            <!-- SEARCH AND FILTERS -->
-            <div
-                class="bg-white border border-[#E5EAE2] rounded-2xl p-5 shadow-sm grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div class="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
 
-                <div>
-                    <label for="search-input" class="block text-sm font-medium text-gray-600 mb-2">
-                        Search plants
-                    </label>
+                    <?php foreach ($plants as $plant): ?>
+                        <article class="rounded-xl border bg-white p-5 shadow-sm">
 
-                    <input type="search" id="search-input" placeholder="Search by common or scientific name..."
-                        class="w-full border border-gray-200 rounded-xl px-4 py-3 outline-none focus:ring-2 focus:ring-[#789477]/30 focus:border-[#789477]">
-                </div>
+                            <div class="mb-3 flex items-start justify-between gap-2">
+                                <h3 class="text-lg font-bold text-green-900">
+                                    <?= e($plant['name']) ?>
+                                </h3>
 
-                <div>
-                    <label for="category-filter" class="block text-sm font-medium text-gray-600 mb-2">
-                        Filter by category
-                    </label>
+                                <?php if ($plant['stock_level'] <= $plant['alert_threshold']): ?>
+                                    <span class="rounded-full bg-red-100 px-3 py-1 text-xs font-bold text-red-700">
+                                        Critical stock
+                                    </span>
+                                <?php endif; ?>
+                            </div>
 
-                    <select id="category-filter"
-                        class="w-full border border-gray-200 bg-white rounded-xl px-4 py-3 outline-none focus:ring-2 focus:ring-[#789477]/30">
-
-                        <option value="all">All categories</option>
-                        <option value="Aromatique">Aromatique</option>
-                        <option value="Plante d'intérieur">Plante d'intérieur</option>
-                        <option value="Arbre fruitier">Arbre fruitier</option>
-                        <option value="Succulente">Succulente</option>
-                        <option value="Plante ornementale">Plante ornementale</option>
-
-                    </select>
-                </div>
-
-                <div>
-                    <label for="sort-select" class="block text-sm font-medium text-gray-600 mb-2">
-                        Sort plants
-                    </label>
-
-                    <select id="sort-select"
-                        class="w-full border border-gray-200 bg-white rounded-xl px-4 py-3 outline-none focus:ring-2 focus:ring-[#789477]/30">
-
-                         <option value="">Sort by</option>
-                        <option value="name-asc">Name: A to Z</option>
-                        <option value="name-desc">Name: Z to A</option>
-
-                        <option value="price-asc">Price: Ascending</option>
-                        <option value="price-desc">Price: Descending</option>
-
-                        <option value="quantity-asc">Quantity: Ascending</option>
-                        <option value="quantity-desc">Quantity: Descending</option>
-
-                    </select>
-                </div>
-
-            </div>
-
-            <p id="inventory-message" role="status" aria-live="polite" class="text-sm text-gray-500"></p>
-
-            <!-- PLANTS WILL BE GENERATED HERE -->
-            <div id="plants-container" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-
-                <!-- <article
-                    class="overflow-hidden rounded-2xl border border-[#E5EAE2] bg-white shadow-sm transition hover:-translate-y-1 hover:shadow-md"> -->
-
-                    <!-- Plant image -->
-                    <!-- <div class="relative h-48 bg-[#F0F4EC]">
-                        <img src="https://images.unsplash.com/photo-1501004318641-b39e6451bec6" alt="Green indoor plant"
-                            class="h-full w-full object-cover">
-
-                        Critical stock badge -->
-                        <!-- <span
-                            class="absolute right-3 top-3 rounded-full bg-red-100 px-3 py-1 text-xs font-semibold text-red-700">  -->
-                            <!-- Critical Stock
-                        </span>
-                    </div>
-
-                    Plant information
-                    <div class="space-y-3 p-5">
-
-                        <div>
-                          <h3 class="text-lg font-bold text-[#263B2D]">
-                                Monstera
-                            </h3>
-
-                            <p class="text-sm italic text-gray-500">
-                                Monstera deliciosa
+                            <p class="text-sm text-gray-500">
+                                <?= e($plant['category']) ?>
                             </p>
-                        </div> --> 
-<!-- 
-                        <div class="flex flex-wrap gap-2">
-                            <span class="rounded-full bg-green-100 px-3 py-1 text-xs font-medium text-green-800">
-                                Plante d'intérieur
-                            </span>
 
-                            <span class="rounded-full bg-yellow-100 px-3 py-1 text-xs font-medium text-yellow-800">
-                                Mi-ombre
-                            </span>
-                        </div>
+                            <p class="mt-3">Price: <?= e($plant['selling_price']) ?> DH</p>
+                            <p>Stock: <?= e($plant['stock_level']) ?> units</p>
+                            <p>Alert threshold: <?= e($plant['alert_threshold']) ?></p>
 
-                        <div class="grid grid-cols-2 gap-3 border-t border-[#E5EAE2] pt-3"> -->
+                            <div class="mt-5 flex gap-2">
+                                <a href="index.php?edit=<?= e($plant['id']) ?>#plant-form"
+                                   class="rounded-lg bg-blue-100 px-4 py-2 text-sm font-semibold text-blue-800">
+                                    Edit
+                                </a>
 
-                            <!-- <div>
-                                <p class="text-xs text-gray-500">Quantity</p>
-                                <p class="font-semibold text-[#263B2D]">3 units</p>
+                                <form method="POST" action="index.php"
+                                      onsubmit="return confirm('Are you sure you want to delete this plant?');">
+                                    <input type="hidden" name="action" value="delete">
+                                    <input type="hidden" name="id" value="<?= e($plant['id']) ?>">
+
+                                    <button type="submit"
+                                            class="rounded-lg bg-red-100 px-4 py-2 text-sm font-semibold text-red-800">
+                                        Delete
+                                    </button>
+                                </form>
                             </div>
 
-                            <div>
-                                <p class="text-xs text-gray-500">Unit price</p>
-                                <p class="font-semibold text-[#263B2D]">120 DH</p>
-                            </div>
+                        </article>
+                    <?php endforeach; ?>
 
-                        </div>
-
-                        <div class="flex gap-2 pt-2"> -->
-                            <!-- <button type="button"
-                                class="flex-1 rounded-lg bg-[#EAF0E6] px-3 py-2 text-sm font-semibold text-[#263B2D] hover:bg-[#DCE7D5]">
-                                Edit
-                            </button>
-
-                            <button type="button"
-                                class="flex-1 rounded-lg bg-red-50 px-3 py-2 text-sm font-semibold text-red-700 hover:bg-red-100">
-                                Delete
-                            </button>
-                        </div> -->
-
-                    <!-- </div>
-                    </article> -->
-
-
-            </div>
-
+                </div>
+            <?php endif; ?>
         </section>
 
     </main>
-    <footer class="bg-white border-t border-[#E5EAE2] mt-12">
-        <div class="max-w-7xl mx-auto px-6 py-6 text-center text-sm text-gray-500">
-            © 2026 FloraDesk — Plant Nursery Management
-
-        </div>
-
-    </footer>
-
-    <!-- ADD / EDIT PLANT DIALOG -->
-    <dialog id="plant-dialog" aria-labelledby="form-title"
-        class="m-auto w-[calc(100%-2rem)] max-w-lg rounded-2xl p-0 shadow-2xl backdrop:bg-black/50">
-
-        <div class="p-6 sm:p-8">
-
-            <h2 id="form-title" class="text-2xl font-bold mb-6">
-                Add a plant
-            </h2>
-
-            <form id="plant-form" class="space-y-4">
-
-                <div>
-                    <label for="plant-name" class="block text-sm font-medium mb-1">Common name</label>
-                    <input type="text" id="plant-name" name="name" 
-                        class="w-full border border-gray-200 rounded-lg px-3 py-2.5 focus:ring-2 focus:ring-[#789477]/30 outline-none">
-                        <p id="plant-name-error" class="text-sm text-red-600"></p>
-                </div>
-
-                <div>
-                    <label for="scientific-name" class="block text-sm font-medium mb-1">Scientific name</label>
-                    <input type="text" id="scientific-name" name="scientificName" 
-                        class="w-full border border-gray-200 rounded-lg px-3 py-2.5 focus:ring-2 focus:ring-[#789477]/30 outline-none">
-                        <p id="scientific-name-error" class="text-sm text-red-600"></p>
-                </div>
-
-                <div>
-                    <label for="plant-category" class="block text-sm font-medium mb-1">Category</label>
-                    <select id="plant-category" name="category" 
-                        class="w-full border border-gray-200 rounded-lg px-3 py-2.5 bg-white">
-                        <option value="">Choose a category</option>
-                        <option value="Aromatique">Aromatique</option>
-                        <option value="Plante d'intérieur">Plante d'intérieur</option>
-                        <option value="Arbre fruitier">Arbre fruitier</option>
-                        <option value="Succulente">Succulente</option>
-                        <option value="Plante ornementale">Plante ornementale</option>
-                    </select>
-                    <p id="plant-category-error" class="text-sm text-red-600"></p>
-                </div>
-
-                <div>
-                    <label for="plant-exposition" class="block text-sm font-medium mb-1">Exposure</label>
-                    <input type="text" id="plant-exposition" name="exposition" 
-                        class="w-full border border-gray-200 rounded-lg px-3 py-2.5">
-                        <p id="plant-exposition-error" class="text-sm text-red-600"></p>
-                </div>
-
-                <div>
-                    <label for="plant-watering" class="block text-sm font-medium mb-1">Watering</label>
-                    <input type="text" id="plant-watering" name="watering" 
-                        class="w-full border border-gray-200 rounded-lg px-3 py-2.5">
-                        <p id="plant-watering-error" class="text-sm text-red-600"></p>
-                </div>
-
-                <div class="grid grid-cols-2 gap-4">
-                    <div>
-                        <label for="plant-quantity" class="block text-sm font-medium mb-1">Quantity</label>
-                        <input type="number" id="plant-quantity" name="quantity"  
-                            class="w-full border border-gray-200 rounded-lg px-3 py-2.5">
-                            <p id="plant-quantity-error" class="text-sm text-red-600"></p>
-                    </div>
-
-                    <div>
-                        <label for="plant-price" class="block text-sm font-medium mb-1">Unit price (DH)</label>
-                        <input type="number" id="plant-price" name="price"  step="0.01" 
-                            class="w-full border border-gray-200 rounded-lg px-3 py-2.5">
-                            <p id="plant-price-error" class="text-sm text-red-600"></p>
-                    </div>
-                </div>
-
-                <div>
-                    <label for="plant-image" class="block text-sm font-medium mb-1">Image URL (optional)</label>
-                    <input type="url" id="plant-image" name="image"
-                        class="w-full border border-gray-200 rounded-lg px-3 py-2.5">
-                        <p id="plant-image-error" class="text-sm text-red-600"></p>
-                </div>
-
-                <div class="flex flex-col-reverse sm:flex-row sm:justify-end gap-3 pt-4">
-
-                    <button type="button" id="close-dialog-btn"
-                        class="border border-gray-200 text-gray-600 px-5 py-2.5 rounded-lg hover:bg-gray-50 transition">
-                        Cancel
-                    </button>
-
-                    <button type="submit"
-                        class="bg-[#315C3B] text-white font-semibold px-5 py-2.5 rounded-lg hover:bg-[#24482E] transition">
-                        Save plant
-                    </button>
-
-                </div>
-
-            </form>
-
-        </div>
-    </dialog>
-
-    <script type="module" src="./js/main.js"></script>
-
 </body>
-
 </html>
