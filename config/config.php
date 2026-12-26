@@ -5,6 +5,8 @@ $port = "3306";
 $dbname = "floradesk";
 $username = "root";
 $password = "root";
+
+//datasourcename it descirbes the databse php wants to connect to
 $dsn = "mysql:host=$host;port=$port;dbname=$dbname;charset=utf8mb4";
 try {
     $pdo = new PDO($dsn, $username, $password);
